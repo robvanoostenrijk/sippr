@@ -1,0 +1,32 @@
+[package]
+name = "sippr"
+version = "0.1.0"
+edition = "2021"
+description = "SIP trunk B2BUA for local devices, with a UDP RTP relay"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+env_logger = { version = "0.11", default-features = false }
+fastrand = "2"
+if-addrs = "0.7"
+ipnet = "2"
+libc = "0.2"
+log = { version = "0.4", features = ["alloc"] }
+md-5 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
+serde_json = "1"
+sip-header = "1.1"
+sip-uri = "0.3"
+socket2 = "0.6"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "signal", "macros"] }
+toml = "0.9"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

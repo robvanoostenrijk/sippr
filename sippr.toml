@@ -1,0 +1,54 @@
+# sippr example configuration (see README.md).
+#
+# NOTE: no listen address is configured — it is resolved at runtime from the
+# interface identifier via getifaddrs() (first matching IPv4 address).
+
+[sip.listen.public]
+interface = "igb0"
+port = 5060
+
+[sip.listen.private]
+interface = "igb1"
+port = 5060
+
+[sip]
+dscp = 24          # AF31 → IP_TOS 0x60
+
+[rtp]
+port_range = [7070, 7089]     # even RTP port + RTCP port per call
+dscp = 46          # EF → IP_TOS 0xb8
+
+[privileges]
+# When running as root, drop to this user (name or numeric uid) once the SIP
+# sockets are bound. A non-root process keeps its current user.
+user = "nobody"
+
+# The SIP trunk sippr registers with the provider. One call at a time.
+[trunk]
+proxy = "sbc.voip.example.net:5060"   # DNS name: all A records, with failover
+domain = "voip.example.net"           # SIP domain / registrar
+username = "+41441234567"             # AOR user part and caller ID
+# auth_username = "..."               # digest user, if different
+password = "trunk-secret"
+expires = 1800                        # requested registration lifetime, s
+# user_agent = "sippr"                # User-Agent presented to the provider
+
+# Local registrar on the private interface.
+[registrar]
+realm = "sippr"
+max_expires = 3600
+state_file = "registrations.json"     # relative to this file
+
+# Local devices: each registers with its own credentials. Incoming calls ring
+# all registered devices; the first to answer takes the call.
+[[devices]]
+username = "phone1"
+password = "device-secret-1"
+
+[[devices]]
+username = "kitchen"
+password = "device-secret-2"
+
+[interfaces]
+public_allowed_cidrs = []                          # empty = any
+private_allowed_cidrs = ["192.168.0.0/16", "10.0.0.0/8"]

@@ -1,0 +1,7 @@
+target/
+registrations.json
+
+# tcpdump / field-test capture artifacts
+*.pcap
+*.log
+logs
