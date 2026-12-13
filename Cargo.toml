@@ -21,7 +21,6 @@ serde_json = "1"
 sip-header = "1.1"
 sip-uri = "0.3"
 socket2 = "0.6"
-tempfile = "3"
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "signal", "macros"] }
 toml = "0.9"
 

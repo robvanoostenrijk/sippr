@@ -221,10 +221,7 @@ mod tests {
         assert_eq!(tag_of(v).as_deref(), Some("1234567890"));
         assert_eq!(without_tag(v), r#""+1555" <sip:+1@ims.example.net>"#);
         let tel = "<tel:05550100200;noa=national;xa=1>;tag=farend01;x=1";
-        assert_eq!(
-            without_tag(tel),
-            "<tel:05550100200;noa=national;xa=1>;x=1"
-        );
+        assert_eq!(without_tag(tel), "<tel:05550100200;noa=national;xa=1>;x=1");
         assert_eq!(without_tag("<sip:a@b>"), "<sip:a@b>");
     }
 

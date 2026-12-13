@@ -64,6 +64,11 @@ fn temp_state(name: &str) -> std::path::PathBuf {
 }
 
 async fn harness(name: &str) -> Harness {
+    harness_with(name, "").await
+}
+
+/// A harness with extra TOML appended to the config (e.g. `[interfaces]`).
+async fn harness_with(name: &str, extra: &str) -> Harness {
     let path = temp_state(name);
     let _ = std::fs::remove_file(&path);
     let sbc = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -96,6 +101,7 @@ async fn harness(name: &str) -> Harness {
         [[devices]]
         username = "kitchen"
         password = "pw-k"
+        {extra}
         "#,
         base + 9,
         sbc.local_addr().unwrap()
@@ -956,5 +962,41 @@ async fn crlf_keepalive_gets_a_pong() -> Result<()> {
             .is_err(),
         "a bare CRLF is not answered"
     );
+    Ok(())
+}
+
+/// The public CIDR filter is the only guard against anyone on the provider's
+/// network ringing the devices: an INVITE from outside the list gets 403 and
+/// rings nothing; the SBC's own INVITE still rings.
+#[tokio::test]
+async fn public_cidr_filter_blocks_foreign_invites() -> Result<()> {
+    let sbc_ip = "127.0.0.1";
+    let h = harness_with(
+        "pub-cidr",
+        &format!("[interfaces]\npublic_allowed_cidrs = [\"{sbc_ip}/32\"]"),
+    )
+    .await;
+    register_trunk(&h).await;
+    let g = h.device("phone1").await;
+    register_device(&h, &g).await;
+
+    let stranger = UdpSocket::bind("127.0.0.5:0").await?;
+    send(
+        &stranger,
+        sbc_invite(&h, "z9hG4bK-x1", "spoof@x"),
+        h.public_addr,
+    )
+    .await;
+    assert_eq!(recv_resp(&stranger).await.status_code, 403);
+    assert_no_request(&g.sock, "a foreign INVITE must not ring").await;
+    assert!(!h.in_call().await);
+
+    send(
+        &h.sbc,
+        sbc_invite(&h, "z9hG4bK-x2", "real@sbc"),
+        h.public_addr,
+    )
+    .await;
+    expect_req(&g.sock, Method::Invite).await;
     Ok(())
 }

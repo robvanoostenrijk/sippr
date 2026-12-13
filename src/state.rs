@@ -19,7 +19,6 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 
 use crate::config::DEFAULT_REGISTRATION_EXPIRES;
 
@@ -95,22 +94,18 @@ fn read_file(path: &Path) -> Result<Option<HashMap<String, Registration>>> {
     Ok(Some(regs))
 }
 
-/// Atomic write: a `NamedTempFile` in the same directory, `sync_all`, then
-/// `persist` over `path`. Blocking — run it off the async workers.
+/// Atomic write: a temp file next to `path`, `sync_all`, then rename over
+/// `path`. Blocking — run it off the async workers.
 pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut tmp = NamedTempFile::new_in(dir)
-        .with_context(|| format!("creating temp state file in {}", dir.display()))?;
-    tmp.write_all(text.as_bytes())
-        .and_then(|_| tmp.write_all(b"\n"))
-        .and_then(|_| tmp.as_file().sync_all())
-        .with_context(|| format!("writing temp state file in {}", dir.display()))?;
-    tmp.persist(path)
-        .map_err(|e| e.error)
-        .with_context(|| format!("persisting state into {}", path.display()))?;
+    let tmp = path.with_extension("json.tmp");
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    };
+    write().with_context(|| format!("writing state file {}", path.display()))?;
     Ok(())
 }
 
