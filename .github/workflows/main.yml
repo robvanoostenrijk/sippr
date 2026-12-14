@@ -1,0 +1,147 @@
+name: Build container(s) & Upload Artifacts
+
+on:
+  push:
+    tags:
+      - '*'
+
+jobs:
+  build-linux-containers:
+    name: Build (${{ matrix.arch }})
+    if: github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+            platform: linux/amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            platform: linux/arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout from GitHub
+        uses: actions/checkout@v6
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Determine Image Version
+        run: |
+          # Strip git ref prefix from version
+          VERSION=$(echo "${{ github.ref }}" | sed -e 's,.*/\(.*\),\1,')
+          # Strip "v" prefix from tag name
+          [[ "${{ github.ref }}" == "refs/tags/"* ]] && VERSION=$(echo $VERSION | sed -e 's/^v//')
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+      - name: Build and push (per-arch)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          push: true
+          tags: ghcr.io/${{ github.repository }}:latest-${{ matrix.arch }},ghcr.io/${{ github.repository }}:${{ env.VERSION }}-${{ matrix.arch }}
+      - name: Extract docker build artifacts
+        shell: bash
+        run: |
+          # The image holds the static binary and the sample config: package those.
+          IMAGE=ghcr.io/${{ github.repository }}:${{ env.VERSION }}-${{ matrix.arch }}
+          mkdir -p dist/sippr
+          docker pull --platform ${{ matrix.platform }} "${IMAGE}"
+          CONTAINER=$(docker create --platform ${{ matrix.platform }} "${IMAGE}")
+          docker cp "${CONTAINER}:/sippr" dist/sippr/sippr
+          docker cp "${CONTAINER}:/etc/sippr/sippr.toml" dist/sippr/sippr.toml
+          docker rm "${CONTAINER}"
+          cp README.md dist/sippr/
+          # Fails the build if the binary is not for this architecture.
+          docker run --rm --platform ${{ matrix.platform }} "${IMAGE}" --version | tee dist/version.txt
+          tar -C dist -czf dist/sippr-linux-${{ matrix.arch }}.tar.gz sippr
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: sippr-${{ matrix.arch }}
+          path: |
+            dist/sippr-linux-${{ matrix.arch }}.tar.gz
+            dist/version.txt
+          retention-days: 1
+
+  manifest:
+    needs:
+      - build-linux-containers
+    runs-on: ubuntu-latest
+    name: Create Multi-Arch Manifest
+    steps:
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Determine Image Version
+        run: |
+          VERSION=$(echo "${{ github.ref }}" | sed -e 's,.*/\(.*\),\1,')
+          [[ "${{ github.ref }}" == "refs/tags/"* ]] && VERSION=$(echo $VERSION | sed -e 's/^v//')
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+      - name: Create and push multi-arch manifest
+        run: |
+          IMAGE=ghcr.io/${{ github.repository }}
+
+          # Versioned tag (e.g. :1.0.0) and :latest, each over both architectures
+          for TAG in ${{ env.VERSION }} latest; do
+            docker manifest create ${IMAGE}:${TAG} \
+              ${IMAGE}:${{ env.VERSION }}-amd64 \
+              ${IMAGE}:${{ env.VERSION }}-arm64
+            docker manifest push ${IMAGE}:${TAG}
+          done
+
+  release:
+    needs:
+      - build-linux-containers
+      - manifest
+    runs-on: ubuntu-latest
+    name: Create Release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout from GitHub
+        uses: actions/checkout@v6
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+          pattern: sippr-*
+      - name: Release Text
+        shell: bash
+        run: |
+          platforms=("linux-amd64" "linux-arm64")
+
+          git log -1 --no-merges --pretty=%B > ./release.txt
+
+          echo "#### Version:" >> ./release.txt
+          echo "    $(cat ./version.txt)" >> ./release.txt
+          echo "" >> ./release.txt
+          echo "#### Container image:" >> ./release.txt
+          echo "    docker pull ghcr.io/${{ github.repository }}:${GITHUB_REF_NAME#v}" >> ./release.txt
+          echo "" >> ./release.txt
+          echo "#### SHA256 Checksums:" >> ./release.txt
+
+          for platform in ${platforms[@]}; do
+            echo "    sippr-${platform}.tar.gz: $(sha256sum ./sippr-${platform}.tar.gz | cut -d ' ' -f 1)" >> ./release.txt
+          done
+      - name: Release
+        uses: softprops/action-gh-release@v3
+        with:
+          body_path: ./release.txt
+          files: |
+            ./sippr-linux-amd64.tar.gz
+            ./sippr-linux-arm64.tar.gz
+      - name: Remove old packages
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ github.event.repository.name }}
+          package-type: 'container'
+          min-versions-to-keep: 24
