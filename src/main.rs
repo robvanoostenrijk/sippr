@@ -47,8 +47,7 @@ struct Cli {
     /// Send log output to syslog instead of stderr.
     #[arg(long)]
     syslog: bool,
-    /// Pretty-print every received and sent SIP packet into the log file.
-    /// Only effective together with --log-file.
+    /// Pretty-print every received and sent SIP packet into the log.
     #[arg(long)]
     sip_log: bool,
 }
@@ -416,17 +415,11 @@ async fn run(cli: Cli, daemon_status: &mut Option<DaemonStatus>) -> Result<()> {
         status.ready();
     }
 
-    // --sip-log is only meaningful with a log file to write the packets to.
-    let sip_log = cli.sip_log && cli.log_file.is_some();
-    if cli.sip_log && cli.log_file.is_none() {
-        log::warn!("--sip-log requires --log-file; SIP packet logging is off");
-    }
-
     // The engine is a single event loop owning all SIP state; everything
     // below talks to it only through its control channel.
     let mut current = cfg.clone();
     let mut endpoints = (pub_ep.clone(), priv_ep.clone());
-    let engine = Engine::new(cfg, st, pub_ep, priv_ep, sip_log);
+    let engine = Engine::new(cfg, st, pub_ep, priv_ep, cli.sip_log);
     let ctrl = engine.control();
     let engine_task = tokio::spawn(engine.run());
 
