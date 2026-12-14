@@ -64,9 +64,12 @@ fn default_config_path() -> PathBuf {
 /// Current local time as `YYYY-MM-DD HH:MM:SS` via `localtime_r`
 /// (`libc` is already in the tree via tokio, so this costs nothing).
 fn local_timestamp() -> String {
+    // time_t is inferred from localtime_r (naming it is deprecated on musl,
+    // whose time_t width changes); try_into fits any width.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as libc::time_t)
+        .ok()
+        .and_then(|d| d.as_secs().try_into().ok())
         .unwrap_or(0);
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: `tm` is zero-initialised and outlives the call; `now` is a valid pointer.
