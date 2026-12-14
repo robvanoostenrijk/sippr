@@ -19,6 +19,9 @@ jobs:
             arch: arm64
             platform: linux/arm64
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout from GitHub
         uses: actions/checkout@v6
@@ -74,6 +77,8 @@ jobs:
       - build-linux-containers
     runs-on: ubuntu-latest
     name: Create Multi-Arch Manifest
+    permissions:
+      packages: write
     steps:
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
@@ -106,6 +111,7 @@ jobs:
     name: Create Release
     permissions:
       contents: write
+      packages: write
     steps:
       - name: Checkout from GitHub
         uses: actions/checkout@v6
