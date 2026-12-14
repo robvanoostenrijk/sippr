@@ -9,7 +9,6 @@ license = "MIT"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 env_logger = { version = "0.11", default-features = false }
-fastrand = "2"
 if-addrs = "0.7"
 ipnet = "2"
 libc = "0.2"

@@ -125,7 +125,7 @@ impl Challenge {
         );
         let response = if self.qop_auth {
             let nc = format!("{nc:08x}");
-            let cnonce = format!("{:016x}", fastrand::u64(..));
+            let cnonce = format!("{:016x}", crate::sip::util::random_u64());
             let _ = write!(s, ", qop=auth, nc={nc}, cnonce=\"{cnonce}\"");
             md5_hex(&format!("{ha1}:{}:{nc}:{cnonce}:auth:{ha2}", self.nonce))
         } else {

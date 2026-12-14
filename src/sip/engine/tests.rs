@@ -300,7 +300,7 @@ fn device_register(d: &Device, h: &Harness, auth: Option<String>, branch: &str) 
 /// Register `d` with `password`; the final status.
 async fn try_register_device(h: &Harness, d: &Device, user: &str, password: &str) -> u16 {
     // Each attempt is a new transaction (fresh branches), as on a real phone.
-    let b = fastrand::u32(..);
+    let b = util::random_u64();
     send(
         &d.sock,
         device_register(d, h, None, &format!("z9hG4bK-{b}a")),

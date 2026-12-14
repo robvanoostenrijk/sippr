@@ -1,7 +1,15 @@
 //! Stateless SIP helpers: identifiers, header access, and the requests and
 //! responses a UA builds (responses, CANCEL, ACK).
 
-use std::net::IpAddr;
+use std::{
+    collections::hash_map::RandomState,
+    hash::BuildHasher,
+    net::IpAddr,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
+};
 
 use super::message::{
     status_reason, Headers, Method, Request, Response, SipContact, SipHeaderAddr,
@@ -11,19 +19,29 @@ use sip_header::HeaderParse;
 /// Methods sippr accepts, advertised in `Allow`.
 pub(crate) const ALLOW: &str = "INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, UPDATE, NOTIFY, MESSAGE";
 
+/// An unpredictable 64-bit value: a counter hashed with SipHash under a key
+/// the OS randomises once per process (std's `RandomState`). Unique per call,
+/// and not guessable from earlier values without the key.
+pub(crate) fn random_u64() -> u64 {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    KEY.get_or_init(RandomState::new)
+        .hash_one(COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
 /// 8-hex-char dialog tag.
 pub(crate) fn random_tag() -> String {
-    format!("{:08x}", fastrand::u32(..))
+    format!("{:08x}", random_u64() as u32)
 }
 
 /// A fresh RFC 3261 Via branch.
 pub(crate) fn new_branch() -> String {
-    format!("z9hG4bK{:016x}", fastrand::u64(..))
+    format!("z9hG4bK{:016x}", random_u64())
 }
 
 /// A fresh Call-ID on `host`.
 pub(crate) fn new_call_id(host: IpAddr) -> String {
-    format!("{:016x}@{host}", fastrand::u64(..))
+    format!("{:016x}@{host}", random_u64())
 }
 
 /// `CSeq` as `(number, METHOD)`.
@@ -213,6 +231,13 @@ mod tests {
             unreachable!()
         };
         r
+    }
+
+    #[test]
+    fn random_values_are_distinct() {
+        let vals: std::collections::HashSet<u64> = (0..10_000).map(|_| random_u64()).collect();
+        assert_eq!(vals.len(), 10_000);
+        assert_ne!(new_branch(), new_branch());
     }
 
     #[test]

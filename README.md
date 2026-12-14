@@ -424,7 +424,6 @@ crate would drag in disproportionate weight. Nothing pulls in TLS, and
 | **if-addrs** | `getifaddrs()` — resolve an interface name to its IPv4 address. |
 | **socket2** | `setsockopt`: `IP_TOS` (DSCP), `SO_REUSEADDR` (SIP sockets), non-blocking. |
 | **md-5** | MD5 for SIP digest authentication (trunk client and device registrar). |
-| **fastrand** | Fast random bytes (Via branches, tags, Call-IDs, cnonces). |
 | **libc** | `localtime_r` (log timestamps); `fork`/`setsid`/`chdir`/`umask`/`open`/`dup2` (daemonize); `getpwnam`/`getpwuid`/`setgid`/`setuid` (privilege drop); `openlog`/`syslog` (the `--syslog` target). Already in the tree via tokio, so it costs no extra binary size. |
 | **log** + **env_logger** | Logging facade + stderr backend (`default-features = false`; a custom format prints a *local* timestamp without the UTC offset). |
 | **anyhow** | Ergonomic single-binary error handling (`Result`, `context`, `bail`). |
@@ -435,6 +434,8 @@ crate would drag in disproportionate weight. Nothing pulls in TLS, and
 - **SIP digest** — challenge/response parsing and computation (RFC 2617).
 - **SDP rewriting** — line-based `c=`/`o=`/`m=`/`a=rtcp:` re-pointing at the relay.
 - **RTP relay** — forwards datagrams verbatim; it never parses RTP.
+- **Random identifiers** — tags, Via branches, Call-IDs and cnonces: a counter
+  hashed under std's OS-seeded `RandomState` key (SipHash).
 - **Log timestamp, daemonize, privilege drop, syslog target** — `libc` calls
   that a dedicated crate would outweigh.
 
