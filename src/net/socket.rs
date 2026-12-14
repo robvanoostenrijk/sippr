@@ -36,7 +36,20 @@ pub fn interface_ipv4(name: &str) -> Result<IpAddr> {
             }
         }
     }
-    bail!("interface {name:?} not found or has no IPv4 address")
+    let mut found: Vec<String> = ifaces
+        .iter()
+        .filter_map(|i| match &i.addr {
+            if_addrs::IfAddr::V4(v4) => Some(format!("{} ({})", i.name, v4.ip)),
+            _ => None,
+        })
+        .collect();
+    found.dedup();
+    let found = if found.is_empty() {
+        "none".to_string()
+    } else {
+        found.join(", ")
+    };
+    bail!("interface {name:?} not found or has no IPv4 address; interfaces with IPv4: {found}")
 }
 
 /// Resolve `host:port` (IP literal or DNS name) to every address it names,
@@ -149,6 +162,9 @@ mod tests {
 
     #[test]
     fn unknown_interface_errors() {
-        assert!(interface_ipv4("no-such-iface-xyz").is_err());
+        let err = interface_ipv4("no-such-iface-xyz").unwrap_err().to_string();
+        // The error lists what exists, so a wrong name is easy to fix.
+        assert!(err.contains("interfaces with IPv4:"), "{err}");
+        assert!(err.contains("127.0.0.1"), "{err}");
     }
 }
