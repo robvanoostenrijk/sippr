@@ -1132,10 +1132,13 @@ async fn learns_its_nat_address_from_the_sbc() -> Result<()> {
             .contains(&nat.to_string()),
         "the retry already advertises the NAT address"
     );
+    // Field (14 Dec): r2's Via already names the NAT address, so the SBC
+    // only fills in rport and leaves `received` out.
     let mut ok = reply(&r2, 200, "reg", None);
     ok.headers
         .push("Contact", format!("<sip:{TRUNK_USER}@{nat}>;expires=1800"));
-    natted(&mut ok);
+    let via = ok.headers.get_mut("via").unwrap();
+    *via = via.replace(";rport", &format!(";rport={}", nat.port()));
     send(&h.sbc, ok.to_bytes(), src).await;
     for _ in 0..100 {
         if h.trunk_ready().await {
@@ -1145,6 +1148,7 @@ async fn learns_its_nat_address_from_the_sbc() -> Result<()> {
     }
     assert!(h.trunk_ready().await);
     assert_eq!(h.inspect(|e| e.trunk.nat).await, Some(nat));
+    assert_no_request(&h.sbc, "no re-REGISTER loop after the 200").await;
 
     // An outgoing call advertises the NAT address in Via, Contact and SDP.
     let g = h.device("phone1").await;

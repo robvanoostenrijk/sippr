@@ -292,16 +292,19 @@ impl Engine {
     }
 }
 
-/// Our public address as the SBC saw it (`received` and `rport` on the top
-/// Via, RFC 3581), when that differs from `local`. `None` without a NAT.
+/// Our public address as the SBC saw it (RFC 3581): `received` and `rport`
+/// on the top Via, each defaulting to what our own Via said (the SBC omits
+/// `received` when the source matched it). `None` when that is `local`, our
+/// interface address: no NAT.
 fn nat_seen(resp: &Response, local: SocketAddr) -> Option<SocketAddr> {
     let via = SipVia::parse(resp.headers.get("via")?).ok()?;
     let top = via.entries().first()?;
     let ip = top
         .received()
         .and_then(|r| r.parse().ok())
+        .or(top.host().ip())
         .unwrap_or(local.ip());
-    let port = top.rport().flatten().unwrap_or(local.port());
+    let port = top.rport().flatten().or(top.port()).unwrap_or(local.port());
     let seen = SocketAddr::new(ip, port);
     (seen != local).then_some(seen)
 }
