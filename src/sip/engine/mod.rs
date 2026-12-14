@@ -559,8 +559,9 @@ impl Engine {
         let side = self.side_of(side, src);
         let allowed = cidr::allowed(self.allowed(side), src.ip());
         // RFC 5626 §4.4.1 keepalive: a bare CRLFCRLF "ping" gets a CRLF
-        // "pong"; other whitespace-only datagrams are NAT keepalives too.
-        if bytes.iter().all(u8::is_ascii_whitespace) {
+        // "pong"; other non-SIP datagrams (e.g. an SBC's "hello") are NAT
+        // keepalives too, dropped silently.
+        if is_keepalive(bytes) {
             if allowed && bytes == b"\r\n\r\n" {
                 let _ = self.ep(side).socket.try_send_to(b"\r\n", src);
             }
@@ -875,6 +876,12 @@ impl Engine {
         }
         self.send_response(side, req, resp, to);
     }
+}
+
+/// A NAT keepalive, not SIP: every SIP request and response carries
+/// `SIP/2.0` (in its start line and Via), so a datagram without it is one.
+fn is_keepalive(bytes: &[u8]) -> bool {
+    !bytes.windows(7).any(|w| w == b"SIP/2.0")
 }
 
 /// `side`'s endpoint, borrowing only the endpoints (not the whole engine).

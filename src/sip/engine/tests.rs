@@ -1197,3 +1197,15 @@ async fn no_nat_keeps_the_interface_address() -> Result<()> {
     assert_eq!(h.inspect(|e| e.trunk.nat).await, None);
     Ok(())
 }
+
+/// Field (14 Dec): behind a NAT the SBC sends "hello" every ~30 s to keep
+/// the mapping open; each was logged as malformed SIP. Non-SIP datagrams are
+/// keepalives; anything carrying SIP/2.0 is still parsed (and warned about).
+#[test]
+fn non_sip_datagrams_are_keepalives() {
+    assert!(is_keepalive(b"hello"));
+    assert!(is_keepalive(b"\r\n\r\n"));
+    assert!(is_keepalive(b""));
+    assert!(!is_keepalive(b"OPTIONS sip:x SIP/2.0\r\n\r\n"));
+    assert!(!is_keepalive(b"SIP/2.0 200 OK"));
+}
