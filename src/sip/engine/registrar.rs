@@ -168,7 +168,7 @@ impl Engine {
             Side::Public => self.config.trunk.username.as_str(),
             Side::Private => "sippr",
         };
-        format!("<sip:{user}@{}>", self.ep(side).addr)
+        format!("<sip:{user}@{}>", self.advertised(side))
     }
 
     /// A device's display identity for an incoming call: the caller's number.

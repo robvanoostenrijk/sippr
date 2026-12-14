@@ -18,7 +18,7 @@ use log::{debug, info, warn};
 use super::*;
 use crate::sip::{
     digest::Challenge,
-    message::{Headers, SipContact},
+    message::{Headers, SipContact, SipVia},
     util,
 };
 use sip_header::HeaderParse;
@@ -79,6 +79,9 @@ pub struct Trunk {
     backoff: Duration,
     /// Raised by a `423 Interval Too Brief`.
     min_expires: u32,
+    /// Our address as the SBC sees it, learned from `received`/`rport` on
+    /// its REGISTER replies (RFC 3581) when sippr sits behind a NAT.
+    pub nat: Option<SocketAddr>,
 }
 
 impl Trunk {
@@ -93,6 +96,7 @@ impl Trunk {
             phase: Phase::Idle(Instant::now()),
             backoff: BACKOFF_MIN,
             min_expires: 0,
+            nat: None,
         }
     }
 
@@ -197,8 +201,37 @@ impl Engine {
         }
     }
 
-    pub(super) fn on_register_response(&mut self, resp: &Response, src: SocketAddr) {
+    /// Behind a NAT the SBC reports the address it sees us at (RFC 3581):
+    /// advertise that instead. `true` when the advertised address changed.
+    pub(super) fn learn_nat(&mut self, resp: &Response) -> bool {
+        let seen = nat_seen(resp, self.public.addr);
+        if seen == self.trunk.nat {
+            return false;
+        }
+        match seen {
+            Some(a) => warn!("trunk: behind NAT, the SBC sees us as {a}; advertising it"),
+            None => info!(
+                "trunk: no NAT reported any more; advertising {}",
+                self.public.addr
+            ),
+        }
+        self.trunk.nat = seen;
+        true
+    }
+
+    /// `nat_moved`: this reply changed our advertised address, so a `2xx`
+    /// registered the old one: register again at once.
+    pub(super) fn on_register_response(
+        &mut self,
+        resp: &Response,
+        src: SocketAddr,
+        nat_moved: bool,
+    ) {
         let now = Instant::now();
+        if nat_moved && (200..300).contains(&resp.status_code) {
+            self.trunk.phase = Phase::Idle(now);
+            return;
+        }
         match resp.status_code {
             200..=299 => {
                 let granted = granted_expires(resp).unwrap_or(self.config.trunk.expires);
@@ -257,6 +290,20 @@ impl Engine {
         info!("trunk: unregistering from {addr}");
         self.send(Side::Public, &req.to_bytes(), addr);
     }
+}
+
+/// Our public address as the SBC saw it (`received` and `rport` on the top
+/// Via, RFC 3581), when that differs from `local`. `None` without a NAT.
+fn nat_seen(resp: &Response, local: SocketAddr) -> Option<SocketAddr> {
+    let via = SipVia::parse(resp.headers.get("via")?).ok()?;
+    let top = via.entries().first()?;
+    let ip = top
+        .received()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(local.ip());
+    let port = top.rport().flatten().unwrap_or(local.port());
+    let seen = SocketAddr::new(ip, port);
+    (seen != local).then_some(seen)
 }
 
 /// The lifetime a `2xx` to REGISTER grants: the first Contact `expires`

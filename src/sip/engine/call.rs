@@ -289,7 +289,7 @@ impl Engine {
     fn relay_sdp(&self, side: Side, body: &[u8]) -> Vec<u8> {
         let mut out = body.to_vec();
         let port = self.call.as_ref().map(|c| c.port);
-        sdp::rewrite_sdp(&mut out, self.ep(side).addr.ip(), port);
+        sdp::rewrite_sdp(&mut out, self.advertised(side).ip(), port);
         out
     }
 
@@ -435,7 +435,7 @@ impl Engine {
         let trunk_dialog = Dialog {
             side: Side::Public,
             peer: self.trunk_addrs()[0],
-            call_id: util::new_call_id(self.public.addr.ip()),
+            call_id: util::new_call_id(self.advertised(Side::Public).ip()),
             local: format!("<{}>", t.aor()),
             local_tag: util::random_tag(),
             remote: format!("<{target}>"),

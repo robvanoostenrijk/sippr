@@ -535,11 +535,20 @@ impl Engine {
         self.ep(side).socket_send(bytes, to, self.sip_log);
     }
 
+    /// Our address as `side`'s peers must reach it: the interface address,
+    /// or on the public side the NAT address the SBC reported.
+    fn advertised(&self, side: Side) -> SocketAddr {
+        match (side, self.trunk.nat) {
+            (Side::Public, Some(nat)) => nat,
+            _ => self.ep(side).addr,
+        }
+    }
+
     /// A Via header for a request sippr originates on `side`.
     fn via(&self, side: Side) -> String {
         format!(
             "SIP/2.0/UDP {};branch={};rport",
-            self.ep(side).addr,
+            self.advertised(side),
             util::new_branch()
         )
     }
@@ -683,6 +692,9 @@ impl Engine {
         if let Some(ack) = &ack {
             self.send(side, ack, src);
         }
+        // Learn our NAT address from any REGISTER reply, so an authenticated
+        // retry already advertises it.
+        let nat_moved = purpose == Purpose::Register && self.learn_nat(&resp);
         if matches!(status, 401 | 407)
             && side == Side::Public
             && !retried
@@ -691,7 +703,7 @@ impl Engine {
             return;
         }
         match purpose {
-            Purpose::Register => self.on_register_response(&resp, src),
+            Purpose::Register => self.on_register_response(&resp, src, nat_moved),
             Purpose::Invite(leg) => {
                 if alive {
                     self.on_invite_response(leg, &req, &resp, src);
@@ -796,6 +808,13 @@ impl Engine {
         }
         req.headers.remove_all("via");
         req.headers.insert_top("Via", self.via(Side::Public));
+        // The challenge may have revealed our NAT address: the REGISTER's
+        // Contact must name it.
+        if purpose == Purpose::Register {
+            if let Some(v) = req.headers.get_mut("contact") {
+                *v = self.contact(Side::Public);
+            }
+        }
         req.headers.remove_all("authorization");
         req.headers.remove_all("proxy-authorization");
         let mut auth = AuthState::new(out_h, ch);

@@ -1092,3 +1092,104 @@ async fn single_interface_rejects_public_registrations() -> Result<()> {
     assert!(h.inspect(|e| e.state.get("phone1").is_none()).await);
     Ok(())
 }
+
+/// Field probe (14 Dec): through a NAT, the SBC's REGISTER reply carries
+/// `received=` and `rport=` with the address it saw. sippr advertises that
+/// address from then on: it registers again with a Contact naming it, and a
+/// call's Via, Contact and SDP use it too.
+#[tokio::test]
+async fn learns_its_nat_address_from_the_sbc() -> Result<()> {
+    let h = harness("nat").await;
+    let nat: SocketAddr = "198.51.100.10:5060".parse()?;
+    // As the SBC does: fill in the request's bare `;rport` and add `received`.
+    let natted = |resp: &mut Response| {
+        let via = resp.headers.get_mut("via").unwrap();
+        *via = via.replace(
+            ";rport",
+            &format!(";received={};rport={}", nat.ip(), nat.port()),
+        );
+    };
+
+    // The first registration's 401 and 200 both report the NAT address.
+    let (r1, src) = expect_req(&h.sbc, Method::Register).await;
+    assert!(r1
+        .headers
+        .get("contact")
+        .unwrap()
+        .contains(&h.public_addr.to_string()));
+    let mut ch = reply(&r1, 401, "reg", None);
+    ch.headers.push(
+        "WWW-Authenticate",
+        format!(r#"Digest realm="{DOMAIN}",nonce="n",algorithm=MD5,qop="auth""#),
+    );
+    natted(&mut ch);
+    send(&h.sbc, ch.to_bytes(), src).await;
+    let (r2, src) = expect_req(&h.sbc, Method::Register).await;
+    assert!(
+        r2.headers
+            .get("contact")
+            .unwrap()
+            .contains(&nat.to_string()),
+        "the retry already advertises the NAT address"
+    );
+    let mut ok = reply(&r2, 200, "reg", None);
+    ok.headers
+        .push("Contact", format!("<sip:{TRUNK_USER}@{nat}>;expires=1800"));
+    natted(&mut ok);
+    send(&h.sbc, ok.to_bytes(), src).await;
+    for _ in 0..100 {
+        if h.trunk_ready().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(h.trunk_ready().await);
+    assert_eq!(h.inspect(|e| e.trunk.nat).await, Some(nat));
+
+    // An outgoing call advertises the NAT address in Via, Contact and SDP.
+    let g = h.device("phone1").await;
+    register_device(&h, &g).await;
+    send(
+        &g.sock,
+        device_invite(&g, &h, "0501", "z9hG4bK-n1"),
+        h.private_addr,
+    )
+    .await;
+    let (inv, _) = expect_req(&h.sbc, Method::Invite).await;
+    assert!(inv.headers.get("via").unwrap().contains(&nat.to_string()));
+    assert!(inv
+        .headers
+        .get("contact")
+        .unwrap()
+        .contains(&nat.to_string()));
+    assert_eq!(sdp_media(&inv.body).0, nat.ip().to_string());
+    Ok(())
+}
+
+/// Without a NAT nothing changes: replies whose `received`/`rport` match our
+/// own address keep the interface address advertised.
+#[tokio::test]
+async fn no_nat_keeps_the_interface_address() -> Result<()> {
+    let h = harness("no-nat").await;
+    let (r, src) = expect_req(&h.sbc, Method::Register).await;
+    let mut ok = reply(&r, 200, "reg", None);
+    let via = ok.headers.get_mut("via").unwrap();
+    *via = via.replace(
+        ";rport",
+        &format!(
+            ";received={};rport={}",
+            h.public_addr.ip(),
+            h.public_addr.port()
+        ),
+    );
+    send(&h.sbc, ok.to_bytes(), src).await;
+    for _ in 0..100 {
+        if h.trunk_ready().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(h.trunk_ready().await);
+    assert_eq!(h.inspect(|e| e.trunk.nat).await, None);
+    Ok(())
+}
