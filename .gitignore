@@ -5,3 +5,6 @@ registrations.json
 *.pcap
 *.log
 logs
+
+# exported container images
+dist/
