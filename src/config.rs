@@ -244,6 +244,12 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Public and private share one interface and port (one socket).
+    pub fn single_interface(&self) -> bool {
+        let (p, q) = (&self.sip.listen.public, &self.sip.listen.private);
+        p.interface == q.interface && p.port == q.port
+    }
+
     pub fn validate(&self) -> Result<()> {
         let (lo, hi) = self.rtp.port_range;
         if lo == 0 || crate::rtp::PortPool::capacity((lo, hi)) == 0 {
@@ -256,6 +262,12 @@ impl Config {
             if ep.interface.trim().is_empty() {
                 bail!("{name}.interface is empty");
             }
+        }
+        if self.single_interface() && self.interfaces.private_allowed_cidrs.is_empty() {
+            bail!(
+                "sip.listen.public and sip.listen.private are the same interface and port: \
+                 set interfaces.private_allowed_cidrs to the devices' networks"
+            );
         }
         validate_hostport("trunk.proxy", &self.trunk.proxy)?;
         for (name, v) in [
@@ -347,6 +359,17 @@ mod tests {
             .unwrap()
             .validate()
             .is_err());
+    }
+
+    #[test]
+    fn single_interface_needs_private_cidrs() {
+        let one = MINIMAL.replace("interface = \"igb1\"", "interface = \"igb0\"");
+        let cfg: Config = toml::from_str(&one).unwrap();
+        assert!(cfg.single_interface());
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("private_allowed_cidrs"), "{err}");
+        let ok = format!("{one}\n[interfaces]\nprivate_allowed_cidrs = [\"192.168.1.0/24\"]");
+        toml::from_str::<Config>(&ok).unwrap().validate().unwrap();
     }
 
     #[test]

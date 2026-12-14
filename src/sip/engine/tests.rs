@@ -69,6 +69,22 @@ async fn harness(name: &str) -> Harness {
 
 /// A harness with extra TOML appended to the config (e.g. `[interfaces]`).
 async fn harness_with(name: &str, extra: &str) -> Harness {
+    build_harness(name, extra, false).await
+}
+
+/// Both sides on one socket, as with a single interface. The fake SBC is on
+/// 127.0.0.1, the devices on 127.0.0.3: `private_allowed_cidrs` tells them
+/// apart.
+async fn single_interface_harness(name: &str) -> Harness {
+    build_harness(
+        name,
+        "[interfaces]\nprivate_allowed_cidrs = [\"127.0.0.3/32\"]",
+        true,
+    )
+    .await
+}
+
+async fn build_harness(name: &str, extra: &str, single: bool) -> Harness {
     let path = temp_state(name);
     let _ = std::fs::remove_file(&path);
     let sbc = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -76,8 +92,13 @@ async fn harness_with(name: &str, extra: &str) -> Harness {
     let public_addr = public_sock.local_addr().unwrap();
     // A distinct loopback IP per side: the relay binds the same pooled port
     // on both interface addresses.
-    let private_sock = Arc::new(UdpSocket::bind("127.0.0.2:0").await.unwrap());
-    let private_addr = private_sock.local_addr().unwrap();
+    let (private_sock, private_addr) = if single {
+        (public_sock.clone(), public_addr)
+    } else {
+        let s = Arc::new(UdpSocket::bind("127.0.0.2:0").await.unwrap());
+        let a = s.local_addr().unwrap();
+        (s, a)
+    };
     static NEXT_POOL: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
     let base = 20000 + NEXT_POOL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 20;
     let text = format!(
@@ -86,6 +107,7 @@ async fn harness_with(name: &str, extra: &str) -> Harness {
         interface = "lo"
         [sip.listen.private]
         interface = "lo"
+        port = {private_port}
         [rtp]
         port_range = [{base}, {}]
         [trunk]
@@ -104,7 +126,10 @@ async fn harness_with(name: &str, extra: &str) -> Harness {
         {extra}
         "#,
         base + 9,
-        sbc.local_addr().unwrap()
+        sbc.local_addr().unwrap(),
+        // The engine gets its sockets from the harness; the config only
+        // says whether the two sides are one interface.
+        private_port = if single { 5060 } else { 5061 },
     );
     let config: Config = toml::from_str(&text).unwrap();
     config.validate().unwrap();
@@ -998,5 +1023,72 @@ async fn public_cidr_filter_blocks_foreign_invites() -> Result<()> {
     )
     .await;
     expect_req(&g.sock, Method::Invite).await;
+    Ok(())
+}
+
+/// Single interface: one socket serves the SBC and the devices. Devices
+/// register and call by source CIDR; the SBC's INVITE rings them; RTP flows
+/// both ways through one relay socket.
+#[tokio::test]
+async fn single_interface_full_call() -> Result<()> {
+    let h = single_interface_harness("single").await;
+    assert_eq!(h.public_addr, h.private_addr);
+    register_trunk(&h).await;
+    let g = h.device("phone1").await;
+    register_device(&h, &g).await;
+
+    // Incoming: the SBC's INVITE rings the device, which answers.
+    send(
+        &h.sbc,
+        sbc_invite(&h, "z9hG4bK-si", "si@sbc"),
+        h.public_addr,
+    )
+    .await;
+    let (gi, gsrc) = expect_req(&g.sock, Method::Invite).await;
+    let (ip, relay_port) = sdp_media(&gi.body);
+    assert_eq!(ip, h.public_addr.ip().to_string());
+    let dev_media = UdpSocket::bind(SocketAddr::new(g.addr().ip(), 0)).await?;
+    let g_sdp = sdp(&g.addr().ip().to_string(), dev_media.local_addr()?.port());
+    send(
+        &g.sock,
+        with_sdp(reply(&gi, 200, "g", Some(g.addr())), g_sdp).to_bytes(),
+        gsrc,
+    )
+    .await;
+    expect_req(&g.sock, Method::Ack).await;
+    let ok = recv_resp(&h.sbc).await;
+    assert_eq!(ok.status_code, 200);
+
+    // RTP: the SBC's media (30000 in sbc_invite's SDP) and the device's,
+    // through the one relay socket.
+    let sbc_media = UdpSocket::bind("127.0.0.1:30000").await?;
+    let relay = SocketAddr::new(h.public_addr.ip(), relay_port);
+    dev_media.send_to(b"\x80\x08dev", relay).await?;
+    let mut buf = [0u8; 32];
+    let n = tokio::time::timeout(Duration::from_secs(2), sbc_media.recv(&mut buf)).await??;
+    assert_eq!(&buf[..n], b"\x80\x08dev");
+    sbc_media.send_to(b"\x80\x08sbc", relay).await?;
+    let n = tokio::time::timeout(Duration::from_secs(2), dev_media.recv(&mut buf)).await??;
+    assert_eq!(&buf[..n], b"\x80\x08sbc");
+    Ok(())
+}
+
+/// Single interface: a REGISTER from outside `private_allowed_cidrs` is the
+/// public side, where devices may not register: 403, nothing stored.
+#[tokio::test]
+async fn single_interface_rejects_public_registrations() -> Result<()> {
+    let h = single_interface_harness("single-reg").await;
+    let outsider = Device {
+        name: "phone1",
+        sock: UdpSocket::bind("127.0.0.4:0").await?,
+    };
+    send(
+        &outsider.sock,
+        device_register(&outsider, &h, None, "z9hG4bK-o"),
+        h.public_addr,
+    )
+    .await;
+    assert_eq!(recv_resp(&outsider.sock).await.status_code, 403);
+    assert!(h.inspect(|e| e.state.get("phone1").is_none()).await);
     Ok(())
 }

@@ -247,6 +247,12 @@ impl Engine {
                 }
                 Event::Media(rtcp, side, n, src) => {
                     let cidrs = &self.config.interfaces;
+                    let side = match &self.call {
+                        Some(c) if self.shared() => {
+                            c.relay.side_of(rtcp, src, &cidrs.private_allowed_cidrs)
+                        }
+                        _ => side,
+                    };
                     let allowed = match side {
                         Side::Public => &cidrs.public_allowed_cidrs,
                         Side::Private => &cidrs.private_allowed_cidrs,
@@ -276,6 +282,7 @@ impl Engine {
         let sleep = tokio::time::sleep_until(wake.into());
         tokio::pin!(sleep);
         self.turn = self.turn.wrapping_add(1);
+        let shared = self.shared();
         let Self {
             public,
             private,
@@ -294,6 +301,9 @@ impl Engine {
             }
             for k in 0..total {
                 let j = (*turn + k) % total;
+                if j == 1 && shared {
+                    continue; // one socket, polled as the public one
+                }
                 if j < 2 {
                     let ep = if j == 0 { &*public } else { &*private };
                     let mut buf = ReadBuf::new(sip_buf);
@@ -488,6 +498,28 @@ impl Engine {
         }
     }
 
+    /// Both sides on one interface: one SIP socket, one relay socket per
+    /// port, and each packet's side decided by its source.
+    fn shared(&self) -> bool {
+        self.public.addr == self.private.addr
+    }
+
+    /// The side a SIP packet from `src` belongs to. On a single interface:
+    /// the SBC's addresses are public, `private_allowed_cidrs` (required
+    /// there) are the devices, anything else is public.
+    fn side_of(&self, received: Side, src: SocketAddr) -> Side {
+        if !self.shared() {
+            return received;
+        }
+        let sbc = self.trunk.addrs.iter().any(|a| a.ip() == src.ip());
+        let private = &self.config.interfaces.private_allowed_cidrs;
+        if !sbc && cidr::allowed(private, src.ip()) {
+            Side::Private
+        } else {
+            Side::Public
+        }
+    }
+
     fn ep(&self, side: Side) -> &Endpoint {
         side_ep(&self.public, &self.private, side)
     }
@@ -515,6 +547,7 @@ impl Engine {
     // ── receiving ────────────────────────────────────────────────────────
 
     fn handle(&mut self, side: Side, bytes: &[u8], src: SocketAddr) -> Result<()> {
+        let side = self.side_of(side, src);
         let allowed = cidr::allowed(self.allowed(side), src.ip());
         // RFC 5626 §4.4.1 keepalive: a bare CRLFCRLF "ping" gets a CRLF
         // "pong"; other whitespace-only datagrams are NAT keepalives too.
@@ -585,6 +618,8 @@ impl Engine {
         match req.method {
             Method::Ack => self.on_ack(side, &req),
             Method::Register if side == Side::Private => self.on_device_register(req, src),
+            // Devices register on the private side only.
+            Method::Register => self.reply(side, &req, 403, src),
             Method::Invite if !dialog => match side {
                 Side::Private => self.outgoing_call(req, src),
                 Side::Public => self.incoming_call(req, src),

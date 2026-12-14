@@ -90,17 +90,28 @@ pub struct Channel {
     /// The phone, reached via `private_sock`.
     pub private: Leg,
     public_sock: UdpSocket,
-    private_sock: UdpSocket,
+    /// `None` on a single interface: both sides use `public_sock`.
+    private_sock: Option<UdpSocket>,
 }
 
 impl Channel {
     fn open(port: u16, public: IpAddr, private: IpAddr, dscp: Option<Dscp>) -> Result<Self> {
+        let private_sock = (private != public)
+            .then(|| socket::bind_udp(SocketAddr::new(private, port), dscp, false))
+            .transpose()?;
         Ok(Self {
             public: Leg::default(),
             private: Leg::default(),
             public_sock: socket::bind_udp(SocketAddr::new(public, port), dscp, false)?,
-            private_sock: socket::bind_udp(SocketAddr::new(private, port), dscp, false)?,
+            private_sock,
         })
+    }
+
+    fn sock(&self, side: Side) -> &UdpSocket {
+        match (side, &self.private_sock) {
+            (Side::Private, Some(s)) => s,
+            _ => &self.public_sock,
+        }
     }
 
     /// Mutable access to `side`'s leg.
@@ -135,16 +146,30 @@ impl Relay {
         self.last_rtp + IDLE_TIMEOUT
     }
 
-    /// The call's sockets as `(is_rtcp, side, socket)`.
+    /// The call's sockets as `(is_rtcp, side, socket)`. On a single interface
+    /// each channel has one socket, reported as public: the caller then asks
+    /// [`Relay::side_of`] per packet.
     pub fn sockets(&self) -> impl Iterator<Item = (bool, Side, &UdpSocket)> {
         [(false, &self.rtp), (true, &self.rtcp)]
             .into_iter()
             .flat_map(|(rtcp, ch)| {
-                [
-                    (rtcp, Side::Public, &ch.public_sock),
-                    (rtcp, Side::Private, &ch.private_sock),
-                ]
+                std::iter::once((rtcp, Side::Public, &ch.public_sock))
+                    .chain(ch.private_sock.as_ref().map(|s| (rtcp, Side::Private, s)))
             })
+    }
+
+    /// Single interface: the side a packet from `src` belongs to. The leg
+    /// already pointing at `src` wins; otherwise a source in `private` is the
+    /// device, anything else the far side.
+    pub fn side_of(&self, rtcp: bool, src: SocketAddr, private: &[Cidr]) -> Side {
+        let ch = if rtcp { &self.rtcp } else { &self.rtp };
+        if ch.public.addr == Some(src) {
+            Side::Public
+        } else if ch.private.addr == Some(src) || cidr::allowed(private, src.ip()) {
+            Side::Private
+        } else {
+            Side::Public
+        }
     }
 
     /// Relay `pkt`, received from `src` on `from`'s socket of the RTP or RTCP
@@ -160,16 +185,20 @@ impl Relay {
         now: Instant,
     ) {
         let ch = if rtcp { &mut self.rtcp } else { &mut self.rtp };
-        let (leg, peer, out) = match from {
-            Side::Public => (&mut ch.public, &ch.private, &ch.private_sock),
-            Side::Private => (&mut ch.private, &ch.public, &ch.public_sock),
+        let to = match from {
+            Side::Public => Side::Private,
+            Side::Private => Side::Public,
         };
-        if !leg.accept(src, allowed) {
+        if !ch.leg_mut(from).accept(src, allowed) {
             return;
         }
-        if let Some(dst) = peer.addr {
+        let peer = match to {
+            Side::Public => ch.public.addr,
+            Side::Private => ch.private.addr,
+        };
+        if let Some(dst) = peer {
             // A full socket buffer drops the datagram, as the network might.
-            let _ = out.try_send_to(pkt, dst);
+            let _ = ch.sock(to).try_send_to(pkt, dst);
         }
         self.last_rtp = now;
     }

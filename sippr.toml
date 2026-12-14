@@ -8,7 +8,7 @@ interface = "igb0"
 port = 5060
 
 [sip.listen.private]
-interface = "igb1"
+interface = "igb1"      # may equal the public interface: see README, "Single interface"
 port = 5060
 
 [sip]

@@ -405,7 +405,12 @@ async fn run(cli: Cli, daemon_status: &mut Option<DaemonStatus>) -> Result<()> {
     );
 
     let pub_ep = bind_side(Side::Public, &cfg.sip.listen.public, cfg.sip.dscp)?;
-    let priv_ep = bind_side(Side::Private, &cfg.sip.listen.private, cfg.sip.dscp)?;
+    let priv_ep = if cfg.single_interface() {
+        log::info!("private: sharing the public socket (single interface)");
+        as_private(&pub_ep)
+    } else {
+        bind_side(Side::Private, &cfg.sip.listen.private, cfg.sip.dscp)?
+    };
 
     // Drop root now that the SIP sockets are bound (binding ports < 1024
     // needs root; the per-call RTP ports stay above 1024). A non-root
@@ -458,10 +463,7 @@ async fn run(cli: Cli, daemon_status: &mut Option<DaemonStatus>) -> Result<()> {
                 if moved == 0 {
                     continue;
                 }
-                endpoints = (
-                    rebind(&endpoints.0, &current.sip.listen.public, &current, &current),
-                    rebind(&endpoints.1, &current.sip.listen.private, &current, &current),
-                );
+                endpoints = rebind_both(&endpoints, &current, &current);
                 let _ = ctrl.send(Control::Reload {
                     config: Box::new(current.clone()),
                     public: endpoints.0.clone(),
@@ -477,10 +479,7 @@ async fn run(cli: Cli, daemon_status: &mut Option<DaemonStatus>) -> Result<()> {
                     }
                 };
                 log::info!("SIGHUP: reloaded {}", config_path.display());
-                endpoints = (
-                    rebind(&endpoints.0, &new_cfg.sip.listen.public, &current, &new_cfg),
-                    rebind(&endpoints.1, &new_cfg.sip.listen.private, &current, &new_cfg),
-                );
+                endpoints = rebind_both(&endpoints, &current, &new_cfg);
                 current = new_cfg.clone();
                 let _ = ctrl.send(Control::Reload {
                     config: Box::new(new_cfg),
@@ -500,6 +499,31 @@ async fn run(cli: Cli, daemon_status: &mut Option<DaemonStatus>) -> Result<()> {
 
 /// How often the interface addresses are checked for a change.
 const ADDR_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The public endpoint's socket, used as the private one (single interface).
+fn as_private(public: &Endpoint) -> Endpoint {
+    Endpoint {
+        side: Side::Private,
+        ..public.clone()
+    }
+}
+
+/// Re-bind both sides; on a single interface the private side shares the
+/// public socket (binding the address twice would split its traffic).
+fn rebind_both(cur: &(Endpoint, Endpoint), old: &Config, new: &Config) -> (Endpoint, Endpoint) {
+    let public = rebind(&cur.0, &new.sip.listen.public, old, new);
+    let private = if new.single_interface() {
+        as_private(&public)
+    } else if old.single_interface() {
+        bind_side(Side::Private, &new.sip.listen.private, new.sip.dscp).unwrap_or_else(|e| {
+            log::error!("private: binding failed, keeping the shared socket: {e:#}");
+            as_private(&public)
+        })
+    } else {
+        rebind(&cur.1, &new.sip.listen.private, old, new)
+    };
+    (public, private)
+}
 
 /// SIGHUP / address change: re-bind a side's SIP socket only when its interface address or
 /// port changed, so an unchanged socket (the common case) is never re-bound
