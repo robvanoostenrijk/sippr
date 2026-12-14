@@ -24,4 +24,7 @@ RUN cargo build --release --locked \
 
 FROM scratch
 COPY --from=build /out/ /
-ENTRYPOINT ["/sippr", "--config", "/etc/sippr/sippr.toml", "--state", "/var/lib/sippr/registrations.json"]
+ENTRYPOINT ["/sippr"]
+# Replaced as a whole by arguments after the image name: repeat --config and
+# --state when adding flags.
+CMD ["--config", "/etc/sippr/sippr.toml", "--state", "/var/lib/sippr/registrations.json"]
