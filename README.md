@@ -484,6 +484,8 @@ docker kill -s HUP sippr      # reload sippr.toml
   SBC through a router is covered in "Running behind a NAT".
 - **Configuration:** mount your own `sippr.toml` over
   `/etc/sippr/sippr.toml`.
+- **Time zone:** log timestamps are local time; set `TZ` (e.g.
+  `-e TZ=Europe/Amsterdam`). Without it they are UTC.
 - **State:** device registrations are kept in `/var/lib/sippr`; mount a volume
   there so they survive a container restart. The directory is owned by
   `nobody` (uid 65534), the default `privileges.user`.
