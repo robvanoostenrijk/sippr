@@ -180,14 +180,8 @@ pub(crate) fn build_ack(inv: &Request, resp: &Response) -> Request {
     let n = cseq(&inv.headers).map_or(1, |(n, _)| n);
     headers.push("CSeq", format!("{n} ACK"));
     let uri = if ok {
-        for r in resp
-            .headers
-            .get_all("record-route")
-            .collect::<Vec<_>>()
-            .iter()
-            .rev()
-        {
-            headers.push("Route", *r);
+        for r in reversed_record_routes(&resp.headers) {
+            headers.push("Route", r);
         }
         for name in ["Authorization", "Proxy-Authorization"] {
             if let Some(v) = inv.headers.get(&name.to_ascii_lowercase()) {
@@ -208,6 +202,42 @@ pub(crate) fn build_ack(inv: &Request, resp: &Response) -> Request {
         headers,
         body: Vec::new(),
     }
+}
+
+/// Extract `Record-Route` entries in reverse order (splitting folded
+/// comma-separated header values outside `<>` and `""`).
+pub(crate) fn reversed_record_routes(headers: &Headers) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in headers.get_all("record-route") {
+        let (mut in_angles, mut in_quotes, mut escaped) = (false, false, false);
+        let mut start = 0;
+        for (i, c) in line.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match c {
+                '\\' if in_quotes => escaped = true,
+                '"' => in_quotes = !in_quotes,
+                '<' if !in_quotes => in_angles = true,
+                '>' if !in_quotes => in_angles = false,
+                ',' if !in_quotes && !in_angles => {
+                    let item = line[start..i].trim();
+                    if !item.is_empty() {
+                        out.push(item.to_string());
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        let item = line[start..].trim();
+        if !item.is_empty() {
+            out.push(item.to_string());
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// Pretty-print a raw SIP datagram for `--sip-log`: every line of the message
@@ -278,6 +308,13 @@ mod tests {
             ["<sip:p2;lr>", "<sip:p1;lr>"]
         );
         assert_eq!(ack.headers.get("proxy-authorization"), Some("Digest x"));
+
+        let SipMessage::Response(folded) = SipMessage::parse(b"SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 1.2.3.4:5060;branch=z9hG4bKabc\r\nTo: <sip:bob@b>;tag=t\r\nCSeq: 2 INVITE\r\nContact: <sip:10.0.0.1:5060>\r\nRecord-Route: <sip:p1;lr>, \"P2, Inc\" <sip:p2;lr>\r\n\r\n").unwrap() else { unreachable!() };
+        let ack = build_ack(&inv, &folded);
+        assert_eq!(
+            ack.headers.get_all("route").collect::<Vec<_>>(),
+            ["\"P2, Inc\" <sip:p2;lr>", "<sip:p1;lr>"]
+        );
     }
 
     #[test]

@@ -86,7 +86,12 @@ impl Engine {
             .and_then(|v| v.trim().parse().ok());
         let contact = req.headers.get("contact").map(str::trim);
         let entry = match contact {
-            Some("*") => None,
+            Some("*") => {
+                if header_expires != Some(0) {
+                    return self.reply(Side::Private, &req, 400, src);
+                }
+                None
+            }
             Some(v) => match SipContact::parse(v)
                 .ok()
                 .and_then(|c| c.entries().first().cloned())

@@ -91,13 +91,9 @@ impl Dialog {
         if let Some(c) = util::contact_uri(&resp.headers) {
             self.target = c;
         }
-        let rr: Vec<String> = resp
-            .headers
-            .get_all("record-route")
-            .map(str::to_string)
-            .collect();
+        let rr = util::reversed_record_routes(&resp.headers);
         if !rr.is_empty() {
-            self.routes = rr.into_iter().rev().collect();
+            self.routes = rr;
         }
         self.peer = src;
     }
@@ -882,21 +878,35 @@ impl Engine {
         }
     }
 
-    /// BYE every established leg of the call and end it.
-    fn hang_up_all(&mut self, why: &str) {
+    /// BYE every established leg (or reject/cancel a ringing call) and end it.
+    pub(super) fn hang_up_all(&mut self, why: &str) {
         let Some(call) = self.call.as_ref() else {
             return;
         };
         let id = call.id;
-        let mut legs = Vec::new();
         if call.answered {
-            legs.push(LegRef::Trunk(id));
+            let mut legs = vec![LegRef::Trunk(id)];
             if let Some(i) = call.bridged() {
                 legs.push(LegRef::Device(id, i));
             }
-        }
-        for leg in legs {
-            self.leg_request(leg, Method::Bye);
+            for leg in legs {
+                self.leg_request(leg, Method::Bye);
+            }
+        } else {
+            match call.direction {
+                Direction::Outgoing => {
+                    let inv = call.trunk.invite.clone();
+                    self.answer_invite(LegRef::Device(id, 0), 503, None, None);
+                    self.cancel_invite(&inv);
+                }
+                Direction::Incoming => {
+                    let invs: Vec<Request> = call.devices.iter().map(|d| d.invite.clone()).collect();
+                    self.answer_invite(LegRef::Trunk(id), 480, None, None);
+                    for inv in &invs {
+                        self.cancel_invite(inv);
+                    }
+                }
+            }
         }
         self.end_call(why);
     }

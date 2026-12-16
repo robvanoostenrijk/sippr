@@ -1209,3 +1209,81 @@ fn non_sip_datagrams_are_keepalives() {
     assert!(!is_keepalive(b"OPTIONS sip:x SIP/2.0\r\n\r\n"));
     assert!(!is_keepalive(b"SIP/2.0 200 OK"));
 }
+
+#[tokio::test]
+async fn shutdown_hangs_up_active_call() -> Result<()> {
+    let h = harness("shutdown-bye").await;
+    register_trunk(&h).await;
+    let d = h.device("phone1").await;
+    register_device(&h, &d).await;
+
+    send(
+        &h.sbc,
+        sbc_invite(&h, "z9hG4bK-sd-1", "cid-sd-1"),
+        h.public_addr,
+    )
+    .await;
+    let (dev_inv, dev_src) = expect_req(&d.sock, Method::Invite).await;
+    send(
+        &d.sock,
+        with_sdp(
+            reply(&dev_inv, 200, "d1", Some(d.addr())),
+            sdp("127.0.0.3", 4000),
+        )
+        .to_bytes(),
+        dev_src,
+    )
+    .await;
+    let _ = expect_req(&d.sock, Method::Ack).await;
+    assert_eq!(recv_resp(&h.sbc).await.status_code, 200);
+    assert!(h.in_call().await);
+
+    let (tx, rx) = oneshot::channel();
+    let _ = h.ctrl.send(Control::Shutdown(tx));
+    rx.await??;
+
+    let _ = expect_req(&h.sbc, Method::Bye).await;
+    let _ = expect_req(&d.sock, Method::Bye).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn wildcard_contact_requires_zero_expires() -> Result<()> {
+    let h = harness("wildcard-reg").await;
+    let d = h.device("phone1").await;
+    register_device(&h, &d).await;
+
+    let b = util::random_u64();
+    send(
+        &d.sock,
+        device_register(&d, &h, None, &format!("z9hG4bK-{b}a")),
+        h.private_addr,
+    )
+    .await;
+    let ch = recv_resp(&d.sock).await;
+    let ch = Challenge::parse(ch.headers.get("www-authenticate").unwrap()).unwrap();
+    let uri = format!("sip:{}", h.private_addr.ip());
+    let auth = ch.answer("REGISTER", &uri, "phone1", "pw-g", 1);
+    let bad = format!(
+        "REGISTER {uri} SIP/2.0\r\n\
+         Via: SIP/2.0/UDP {};branch=z9hG4bK-{b}b;rport\r\n\
+         Max-Forwards: 70\r\n\
+         From: <sip:phone1@{ip}>;tag=d-{name}\r\n\
+         To: <sip:phone1@{ip}>\r\n\
+         Call-ID: reg-{name}\r\n\
+         CSeq: 2 REGISTER\r\n\
+         Contact: *\r\n\
+         Expires: 3600\r\n\
+         Authorization: {auth}\r\n\r\n",
+        d.addr(),
+        ip = h.private_addr.ip(),
+        name = d.name
+    );
+    send(&d.sock, bad.into_bytes(), h.private_addr).await;
+    assert_eq!(recv_resp(&d.sock).await.status_code, 400);
+    assert!(
+        h.inspect(|e| e.state.get("phone1").is_some()).await,
+        "phone1 must still be registered"
+    );
+    Ok(())
+}

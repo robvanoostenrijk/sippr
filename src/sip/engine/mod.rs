@@ -64,6 +64,8 @@ const MAX_DATAGRAM: usize = 8192;
 const MAX_MEDIA: usize = 2048;
 /// How long a finished transaction lingers to absorb retransmissions.
 const LINGER: Duration = transaction::TIMER_BF;
+/// Cap on cached server transactions so a public UDP flood cannot exhaust memory.
+const MAX_STXS: usize = 4096;
 /// How long a received INVITE's server transaction absorbs retransmissions.
 const INVITE_STX: Duration =
     Duration::from_secs(transaction::TIMER_C.as_secs() + 2 * transaction::TIMER_BF.as_secs());
@@ -264,6 +266,7 @@ impl Engine {
                 }
                 Event::Timer => self.on_timers(now),
                 Event::Control(Some(Control::Shutdown(done))) => {
+                    self.hang_up_all("shutdown");
                     self.trunk_unregister();
                     let _ = done.send(self.state.save().context("flushing registration state"));
                     return;
@@ -299,6 +302,9 @@ impl Engine {
             if let Poll::Ready(c) = ctrl_rx.poll_recv(cx) {
                 return Poll::Ready(Event::Control(c));
             }
+            if sleep.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Event::Timer);
+            }
             for k in 0..total {
                 let j = (*turn + k) % total;
                 if j == 1 && shared {
@@ -330,7 +336,7 @@ impl Engine {
                     }
                 }
             }
-            sleep.as_mut().poll(cx).map(|_| Event::Timer)
+            Poll::Pending
         })
         .await
     }
@@ -449,8 +455,7 @@ impl Engine {
                 private,
             } => {
                 info!("reloaded config");
-                let moved = public.addr.ip() != self.public.addr.ip()
-                    || private.addr.ip() != self.private.addr.ip();
+                let moved = public.addr != self.public.addr || private.addr != self.private.addr;
                 if moved && self.call.is_some() {
                     // The relay and both dialogs still point at the old
                     // address: the call cannot survive the move.
@@ -609,19 +614,24 @@ impl Engine {
                     }
                     return;
                 }
-                let life = if req.method == Method::Invite {
-                    INVITE_STX
-                } else {
-                    LINGER
-                };
-                let expires = Instant::now() + life;
-                self.stxs.insert(
-                    key,
-                    Stx {
-                        last: None,
-                        expires,
-                    },
-                );
+                let now = Instant::now();
+                if self.stxs.len() >= MAX_STXS {
+                    self.stxs.retain(|_, s| s.expires > now);
+                }
+                if self.stxs.len() < MAX_STXS {
+                    let life = if req.method == Method::Invite {
+                        INVITE_STX
+                    } else {
+                        LINGER
+                    };
+                    self.stxs.insert(
+                        key,
+                        Stx {
+                            last: None,
+                            expires: now + life,
+                        },
+                    );
+                }
             }
         }
         let dialog = util::in_dialog(&req);
