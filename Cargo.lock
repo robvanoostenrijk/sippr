@@ -500,7 +500,7 @@ checksum = "50849adbdfce492d3af2e150b5b92f9d2c43ae6ff19ad46eee3c5afefdb7ed25"
 
 [[package]]
 name = "sippr"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
