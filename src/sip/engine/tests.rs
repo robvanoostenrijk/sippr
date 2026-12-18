@@ -1287,3 +1287,47 @@ async fn wildcard_contact_requires_zero_expires() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn configured_public_ip_switches_on_sbc_mismatch() -> Result<()> {
+    let h = harness("cfg-pub-ip").await;
+    let configured: std::net::IpAddr = "10.145.77.41".parse().unwrap();
+    h.inspect(move |e| e.config.sip.public_ip = Some(configured))
+        .await;
+
+    let (r, src) = expect_req(&h.sbc, Method::Register).await;
+    let expected = format!("{configured}:{}", h.public_addr.port());
+    assert!(r.headers.get("via").unwrap().contains(&expected));
+    assert!(r.headers.get("contact").unwrap().contains(&expected));
+
+    // When the SBC reports a different received IP, switch to it and re-register.
+    let mut ok = reply(&r, 200, "reg", None);
+    let via = ok.headers.get_mut("via").unwrap();
+    *via = via.replace(";rport", ";received=198.51.100.99;rport=61234");
+    send(&h.sbc, ok.to_bytes(), src).await;
+
+    let (r2, src2) = expect_req(&h.sbc, Method::Register).await;
+    assert!(r2.headers.get("via").unwrap().contains("198.51.100.99:61234"));
+    assert!(r2
+        .headers
+        .get("contact")
+        .unwrap()
+        .contains("198.51.100.99:61234"));
+
+    let mut ok2 = reply(&r2, 200, "reg", None);
+    let via2 = ok2.headers.get_mut("via").unwrap();
+    *via2 = via2.replace(";rport", ";received=198.51.100.99;rport=61234");
+    send(&h.sbc, ok2.to_bytes(), src2).await;
+    for _ in 0..100 {
+        if h.trunk_ready().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(h.trunk_ready().await);
+    assert_eq!(
+        h.inspect(|e| e.advertised(Side::Public)).await,
+        "198.51.100.99:61234".parse::<SocketAddr>()?
+    );
+    Ok(())
+}

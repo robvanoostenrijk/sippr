@@ -1,6 +1,6 @@
 [package]
 name = "sippr"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "SIP trunk B2BUA for local devices, with a UDP RTP relay"
 license = "MIT"

@@ -2,7 +2,11 @@
 //!
 //! See README.md for the documented `sippr.toml` layout.
 
-use std::{fs, net::SocketAddr, path::Path};
+use std::{
+    fs,
+    net::{IpAddr, SocketAddr},
+    path::Path,
+};
 
 use anyhow::{bail, Context, Result};
 use serde::{de::Error as _, Deserialize, Deserializer};
@@ -68,6 +72,10 @@ pub struct SipConfig {
     /// IP_TOS DSCP value (0..=63); applied as `dscp << 2`.
     #[serde(default)]
     pub dscp: Option<Dscp>,
+    /// Public IP to advertise behind NAT; when unset, learned from the SBC's
+    /// `received`/`rport` on REGISTER replies.
+    #[serde(default)]
+    pub public_ip: Option<IpAddr>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -381,6 +389,11 @@ mod tests {
     fn dscp_displays_code_point_and_tos() {
         let cfg = parse("[sip]\ndscp = 24").unwrap();
         assert_eq!(cfg.sip.dscp.unwrap().to_string(), "24 (tos 0x60)");
+        let cfg = parse("[sip]\npublic_ip = \"10.145.77.41\"").unwrap();
+        assert_eq!(
+            cfg.sip.public_ip,
+            Some("10.145.77.41".parse().unwrap())
+        );
     }
 
     #[test]

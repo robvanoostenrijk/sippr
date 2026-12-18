@@ -204,16 +204,19 @@ impl Engine {
     /// Behind a NAT the SBC reports the address it sees us at (RFC 3581):
     /// advertise that instead. `true` when the advertised address changed.
     pub(super) fn learn_nat(&mut self, resp: &Response) -> bool {
-        let seen = nat_seen(resp, self.public.addr);
+        let base = self.base_public_addr();
+        let seen = nat_seen(resp, base);
         if seen == self.trunk.nat {
             return false;
         }
         match seen {
-            Some(a) => warn!("trunk: behind NAT, the SBC sees us as {a}; advertising it"),
-            None => info!(
-                "trunk: no NAT reported any more; advertising {}",
-                self.public.addr
-            ),
+            Some(a) => match self.config.sip.public_ip {
+                Some(cfg_ip) if a.ip() != cfg_ip => warn!(
+                    "trunk: SBC sees us as {a}, which differs from configured sip.public_ip {cfg_ip}; switching to {a}"
+                ),
+                _ => warn!("trunk: behind NAT, the SBC sees us as {a}; advertising it"),
+            },
+            None => info!("trunk: no NAT reported any more; advertising {base}"),
         }
         self.trunk.nat = seen;
         true

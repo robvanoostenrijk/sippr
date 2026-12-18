@@ -13,6 +13,7 @@ port = 5060
 
 [sip]
 dscp = 24          # AF31 → IP_TOS 0x60
+# public_ip = "203.0.113.10"  # advertised IP behind NAT (default: learned from SBC)
 
 [rtp]
 port_range = [7070, 7089]     # even RTP port + RTCP port per call

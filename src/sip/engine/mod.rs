@@ -478,7 +478,8 @@ impl Engine {
                         &b.password,
                         b.expires,
                     )
-                } || public.addr != self.public.addr;
+                } || public.addr != self.public.addr
+                    || config.sip.public_ip != self.config.sip.public_ip;
                 self.pool.resize(config.rtp.port_range);
                 self.config = *config;
                 self.public = public;
@@ -540,12 +541,22 @@ impl Engine {
         self.ep(side).socket_send(bytes, to, self.sip_log);
     }
 
-    /// Our address as `side`'s peers must reach it: the interface address,
-    /// or on the public side the NAT address the SBC reported.
+    /// Configured `sip.public_ip` (with the public socket's port), else the
+    /// public interface address.
+    pub(super) fn base_public_addr(&self) -> SocketAddr {
+        self.config
+            .sip
+            .public_ip
+            .map_or(self.public.addr, |ip| SocketAddr::new(ip, self.public.addr.port()))
+    }
+
+    /// Our address as `side`'s peers must reach it: on the public side,
+    /// the NAT address the SBC reported if any, else `sip.public_ip` or the
+    /// interface address.
     fn advertised(&self, side: Side) -> SocketAddr {
-        match (side, self.trunk.nat) {
-            (Side::Public, Some(nat)) => nat,
-            _ => self.ep(side).addr,
+        match side {
+            Side::Public => self.trunk.nat.unwrap_or_else(|| self.base_public_addr()),
+            Side::Private => self.private.addr,
         }
     }
 
